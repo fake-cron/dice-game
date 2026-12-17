@@ -104,12 +104,25 @@ else{db=getDatabase(initializeApp(firebaseConfig));boot()}
 const rf=p=>ref(db,"rooms/"+code+(p?"/"+p:""));
 function show(id){["home","lobby","game"].forEach(x=>$(x).hidden=x!==id)}
 function err(e){$("err").textContent=(e&&e.message)||e;console.error(e)}
-function boot(){
+function home(){ss("dg_room",null);code=null;show("home")}
+async function boot(){
   $("nm").value=ss("dg_name")||"";
   const h=location.hash.slice(1).toUpperCase();if(h)$("cd").value=h.slice(0,4);
   const saved=ss("dg_room");
-  if(saved){code=saved;get(rf("host")).then(s=>{if(s.exists())enter();else{code=null;show("home")}}).catch(()=>show("home"))}
-  else show("home");
+  if(!saved)return show("home");
+  code=saved;
+  try{
+    /* Only rejoin if the room still exists and you are part of a live game or lobby */
+    if(!(await get(rf("host"))).exists())return home();
+    const g=(await get(rf("game"))).val();
+    if(g){
+      if(g.phase==="over"||!arr(g.players).some(p=>p.id===me))return home();
+    }else{
+      const l=(await get(rf("lobby"))).val()||{};
+      if(!l[me])return home();
+    }
+    enter();
+  }catch(e){home()}
 }
 function name(){const n=$("nm").value.trim();if(!n){err("Enter your name first");return null}ss("dg_name",n);return n}
 
@@ -136,6 +149,10 @@ async function joinRoom(){
       const l=(await get(rf("lobby"))).val()||{};
       if(!l[me]&&Object.keys(l).length>=8){code=null;err("That room is full (8 players)");return}
       await set(rf("lobby/"+me),{name:n,t:Date.now()});
+    }else{
+      const gv=g.val();
+      if(gv.phase==="over"){code=null;err("That game has finished. Ask the host to go back to the lobby, then join again.");return}
+      if(!arr(gv.players).some(p=>p.id===me)){code=null;err("That game is already under way. Wait for the host to return to the lobby.");return}
     }
     enter();
   }catch(e){code=null;err(e)}
@@ -148,8 +165,9 @@ function enter(){
   unsub.push(onValue(rf("game"),s=>{R.game=s.val();render()}));
 }
 function leave(){
+  if(code&&!R.game)remove(rf("lobby/"+me)).catch(()=>{});
   unsub.forEach(f=>f());unsub=[];code=null;G=null;hosting=false;ss("dg_room",null);
-  history.replaceState(null,"",location.pathname);show("home");
+  history.replaceState(null,"",location.pathname);$("cd").value="";$("err").textContent="";show("home");
 }
 
 /* ---------- HOST ENGINE (runs only in the host's browser) ---------- */
@@ -251,7 +269,10 @@ function after(){
 function send(t,n){
   const g=R.game;if(!g)return;
   document.querySelectorAll("#act button").forEach(b=>b.disabled=true);
-  push(rf("actions"),{by:me,t,n:n==null?0:n,s:g.seq||0}).catch(err);
+  const mb=document.querySelector("#act .main");if(mb)mb.textContent="Sending…";
+  const seq=g.seq||0;clearTimeout(window.__w);
+  window.__w=setTimeout(()=>{if(((R.game&&R.game.seq)||0)===seq)$("dsub").textContent="No reply from the host yet. The host needs to keep their tab open and awake."},4000);
+  push(rf("actions"),{by:me,t,n:n==null?0:n,s:seq}).catch(err);
 }
 function render(){
   if(!code)return;
@@ -286,7 +307,7 @@ function board(g){
   else if(ph==="over"){m="🏆 "+g.winner+" wins!"}
   $("msg").textContent=m;$("tgt").textContent=tg;
   let h="";
-  if(ph==="over"){h=R.host===me?'<button class="main" onclick="playAgain()">Back to lobby</button>':'<p class="sub">Waiting for the host…</p>'}
+  if(ph==="over"){h=(R.host===me?'<button class="main" onclick="playAgain()">Back to lobby</button>':'<p class="sub">Waiting for the host to start another game…</p>')+'<button class="main" style="background:var(--card);color:var(--ink);border-color:var(--line)" onclick="leave()">Leave room</button>'}
   else if(!mine)h=`<p class="sub">Waiting for ${w}…</p>`;
   else if(mode==="roll")h='<button class="main" onclick="send(\'roll\')">Roll 🎲</button>';
   else h='<div class="grid">'+[...Array(11)].map((_,i)=>i+2).map(n=>`<button ${ph==="redcall"&&n===red.first?"disabled":""} onclick="send('call',${n})">${n}</button>`).join("")+"</div>";
